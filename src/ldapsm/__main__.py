@@ -14,16 +14,20 @@ Usage example:
 """
 
 import ldap
+import ldap.modlist
 import argparse
 import re
 import sys
 
+ORDER = re.compile(rb'^\{\d+\}')
+
 def normalize(def_str: bytes) -> bytes:
     """
-    Collapse all whitespace (Spaces, Newlines, Tabs) to single spaces,
-    strip leading/trailing whitespace, for reliable byte-wise comparisons.
+    Drop the number the server puts in front of a value, collapse all
+    whitespace (Spaces, Newlines, Tabs) to single spaces, strip
+    leading/trailing whitespace, for reliable byte-wise comparisons.
     """
-    return re.sub(rb'\s+', b' ', def_str.strip())
+    return re.sub(rb'\s+', b' ', ORDER.sub(b'', def_str.strip()))
 
 def extract_oid(ldif: str) -> str:
     match = re.search(r'\(\s*([\d\.]+)', ldif)
@@ -99,6 +103,11 @@ def main():
         print("No attributeType or objectClass definitions provided.", file=sys.stderr)
         sys.exit(1)
 
+    for definition in args.attribute_type + args.object_class:
+        if not extract_oid(definition):
+            print(f"No numeric OID in definition: {definition}", file=sys.stderr)
+            sys.exit(1)
+
     # Connect & bind
     try:
         conn = ldap.initialize(args.server_uri)
@@ -163,23 +172,16 @@ def main():
                                    attrlist=['olcAttributeTypes'])
             existing = result[0][1].get('olcAttributeTypes', [])
 
-            norm_existing = [normalize(v) for v in existing]
-            norm_encoded  = normalize(encoded)
-            oid = extract_oid(atdef)
+            same = [v for v in existing if extract_oid(v.decode()) == extract_oid(atdef)]
 
-            # Normalize existing
-            if norm_encoded in norm_existing:
-                print(f"ℹ️  AttributeType exists → REPLACE: {atdef}")
-                conn.modify_s(schema_dn, [
-                    (ldap.MOD_REPLACE, 'olcAttributeTypes', [encoded])
-                ])
+            if any(normalize(v) == normalize(encoded) for v in same):
+                print(f"✅ AttributeType already up to date: {atdef}")
+            elif same:
+                place = ORDER.match(same[0])
+                changes = [(ldap.MOD_DELETE, 'olcAttributeTypes', [v]) for v in same]
+                changes.append((ldap.MOD_ADD, 'olcAttributeTypes', [(place.group() if place else b'') + encoded]))
+                conn.modify_s(schema_dn, changes)
                 print(f"🔄 Replaced AttributeType: {atdef}")
-            elif any(oid in entry.decode() for entry in existing):
-                print(f"⚠️  AttributeType with same OID ({oid}) exists → REPLACE: {atdef}")
-                conn.modify_s(schema_dn, [
-                    (ldap.MOD_REPLACE, 'olcAttributeTypes', [encoded])
-                ])
-                print(f"🔄 Replaced AttributeType (OID match): {atdef}")
             else:
                 print(f"➕ AttributeType fehlt → ADD: {atdef}")
                 conn.modify_s(schema_dn, [

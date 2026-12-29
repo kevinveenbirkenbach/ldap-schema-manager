@@ -1,8 +1,105 @@
+import re
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
 import ldapsm.__main__ as manage_schema
+
+
+NUMBER = re.compile(rb"^\{(\d+)\}")
+
+
+class Server:
+    """
+    values: Definitions of the entry cn={0}demo without their numbers, none when there is no entry yet.
+    """
+
+    dn = "cn={0}demo,cn=schema,cn=config"
+
+    def __init__(self, **values):
+        self.values = values
+        self.operations = []
+
+    def simple_bind_s(self, dn, password):
+        pass
+
+    def unbind_s(self):
+        pass
+
+    def search_s(self, base, scope, filterstr=None, attrlist=None):
+        return [(self.dn, {name: self.numbered(name) for name in self.values})] if self.values else []
+
+    def add_s(self, dn, modlist):
+        self.values = {"olcAttributeTypes": [], "olcObjectClasses": []}
+        self.added = (dn, dict(modlist))
+
+    def numbered(self, name):
+        return [b"{%d}%s" % (place, value) for place, value in enumerate(self.values[name])]
+
+    def modify_s(self, dn, changes):
+        for operation, name, values in changes:
+            self.operations.append(operation)
+            for value in values:
+                if operation == manage_schema.ldap.MOD_DELETE:
+                    del self.values[name][self.numbered(name).index(value)]
+                elif operation == manage_schema.ldap.MOD_ADD:
+                    place = NUMBER.match(value)
+                    at = int(place.group(1)) if place else len(self.values[name])
+                    self.values[name].insert(at, NUMBER.sub(b"", value))
+                else:
+                    self.values[name] = [value]
+
+
+class TestAttributeTypes(unittest.TestCase):
+    def write(self, server, option, *definitions):
+        words = [word for definition in definitions for word in (option, definition)]
+        with (
+            patch.object(manage_schema.ldap, "initialize", return_value=server),
+            patch.object(sys, "argv", ["ldapsm", "-n", "demo", *words]),
+        ):
+            manage_schema.main()
+
+    def setUp(self):
+        self.server = Server(olcAttributeTypes=[b"( 1.2.10 NAME 'a' )", b"( 1.2.11 NAME 'b' SUP a )"])
+
+    def test_a_name_the_server_does_not_know_gets_an_entry_of_its_own(self):
+        server = Server()
+        self.write(server, "-a", "( 1.2.1 NAME 'c' )")
+        self.assertEqual(server.added, (server.dn, {"objectClass": [b"top", b"olcSchemaConfig"], "cn": [b"{0}demo"]}))
+        self.assertEqual(server.values["olcAttributeTypes"], [b"( 1.2.1 NAME 'c' )"])
+
+    def test_a_new_type_joins_the_others(self):
+        self.write(self.server, "-a", "( 1.2.1 NAME 'c' )")
+        self.assertEqual(
+            self.server.values["olcAttributeTypes"],
+            [b"( 1.2.10 NAME 'a' )", b"( 1.2.11 NAME 'b' SUP a )", b"( 1.2.1 NAME 'c' )"],
+        )
+
+    def test_a_new_text_takes_the_place_of_the_old_one(self):
+        self.write(self.server, "-a", "( 1.2.10 NAME 'a' DESC 'new' )")
+        self.assertEqual(
+            self.server.values["olcAttributeTypes"],
+            [b"( 1.2.10 NAME 'a' DESC 'new' )", b"( 1.2.11 NAME 'b' SUP a )"],
+        )
+        self.assertNotIn(manage_schema.ldap.MOD_REPLACE, self.server.operations)
+
+    def test_a_second_run_changes_nothing(self):
+        self.write(self.server, "-a", "( 1.2.10  NAME 'a' )", "( 1.2.11 NAME 'b' SUP a )")
+        self.assertEqual(self.server.operations, [])
+
+    def test_a_second_run_leaves_the_object_classes_alone(self):
+        classes = ["( 1.2.20 NAME 'k' AUXILIARY )", "( 1.2.21 NAME 'l' AUXILIARY )"]
+        server = Server(olcObjectClasses=[text.encode() for text in classes])
+        self.write(server, "-c", *classes)
+        self.assertEqual(server.operations, [])
+
+    def test_a_definition_without_a_number_ends_the_run_before_any_change(self):
+        for option in ("-a", "-c"):
+            with self.subTest(option=option):
+                with self.assertRaises(SystemExit) as stop:
+                    self.write(self.server, option, "( 1.2.1 NAME 'c' )", "( NAME 'd' )")
+                self.assertEqual(stop.exception.code, 1)
+        self.assertEqual(self.server.operations, [])
 
 
 class TestManageSchema(unittest.TestCase):
@@ -89,9 +186,13 @@ class TestManageSchema(unittest.TestCase):
         mock_conn.modify_s.assert_called_once()
         args, _kwargs = mock_conn.modify_s.call_args
         self.assertIn("cn={0}nextcloud,cn=schema,cn=config", args[0])
-        self.assertEqual(args[1][0][0], manage_schema.ldap.MOD_REPLACE)
-        self.assertEqual(args[1][0][1], "olcAttributeTypes")
-        self.assertEqual(args[1][0][2], [encoded])
+        self.assertEqual(
+            args[1],
+            [
+                (manage_schema.ldap.MOD_DELETE, "olcAttributeTypes", [existing_attr_old]),
+                (manage_schema.ldap.MOD_ADD, "olcAttributeTypes", [encoded]),
+            ],
+        )
 
 
 if __name__ == "__main__":
