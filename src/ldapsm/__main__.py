@@ -20,17 +20,20 @@ import re
 import sys
 
 ORDER = re.compile(rb'^\{\d+\}')
+QUOTED_OR_BLANK = re.compile(rb"('[^']*')|\s+")
+LEADING_OID = re.compile(r'\s*(?:\{\d+\})?\s*\(\s*(\d+(?:\.\d+)+)(?=[\s)])')
 
 def normalize(def_str: bytes) -> bytes:
     """
-    Drop the number the server puts in front of a value, collapse all
-    whitespace (Spaces, Newlines, Tabs) to single spaces, strip
+    Drop the number the server puts in front of a value, collapse whitespace
+    (Spaces, Newlines, Tabs) outside quoted strings to single spaces, strip
     leading/trailing whitespace, for reliable byte-wise comparisons.
     """
-    return re.sub(rb'\s+', b' ', ORDER.sub(b'', def_str.strip()))
+    bare = ORDER.sub(b'', def_str.strip())
+    return QUOTED_OR_BLANK.sub(lambda part: part.group(1) or b' ', bare)
 
 def extract_oid(ldif: str) -> str:
-    match = re.search(r'\(\s*([\d\.]+)', ldif)
+    match = LEADING_OID.match(ldif)
     return match.group(1) if match else ''
 
 def main():

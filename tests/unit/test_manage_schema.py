@@ -10,13 +10,10 @@ NUMBER = re.compile(rb"^\{(\d+)\}")
 
 
 class Server:
-    """
-    values: Definitions of the entry cn={0}demo without their numbers, none when there is no entry yet.
-    """
-
     dn = "cn={0}demo,cn=schema,cn=config"
 
     def __init__(self, **values):
+        """Args: values: Definitions of cn={0}demo without their numbers, none when there is no entry yet."""
         self.values = values
         self.operations = []
 
@@ -95,11 +92,17 @@ class TestAttributeTypes(unittest.TestCase):
 
     def test_a_definition_without_a_number_ends_the_run_before_any_change(self):
         for option in ("-a", "-c"):
-            with self.subTest(option=option):
-                with self.assertRaises(SystemExit) as stop:
-                    self.write(self.server, option, "( 1.2.1 NAME 'c' )", "( NAME 'd' )")
-                self.assertEqual(stop.exception.code, 1)
+            for broken in ("( NAME 'd' )", "( . NAME 'd' )", "( NAME 'd' DESC '(1.2.3)' )"):
+                with self.subTest(option=option, broken=broken):
+                    with self.assertRaises(SystemExit) as stop:
+                        self.write(self.server, option, "( 1.2.1 NAME 'c' )", broken)
+                    self.assertEqual(stop.exception.code, 1)
         self.assertEqual(self.server.operations, [])
+
+    def test_spaces_inside_a_quoted_text_count_as_a_change(self):
+        server = Server(olcAttributeTypes=[b"( 1.2.10 NAME 'a' DESC 'two  spaces' )"])
+        self.write(server, "-a", "( 1.2.10 NAME 'a' DESC 'two spaces' )")
+        self.assertEqual(server.values["olcAttributeTypes"], [b"( 1.2.10 NAME 'a' DESC 'two spaces' )"])
 
 
 class TestManageSchema(unittest.TestCase):
