@@ -47,11 +47,18 @@ class Server:
                     self.values[name] = [value]
 
 
+class Refusing(Server):
+    def modify_s(self, dn, changes):
+        if any(operation == manage_schema.ldap.MOD_ADD for operation, _name, _values in changes):
+            raise manage_schema.ldap.LDAPError("refused")
+        super().modify_s(dn, changes)
+
+
 class TestAttributeTypes(unittest.TestCase):
     def write(self, server, option, *definitions):
         words = [word for definition in definitions for word in (option, definition)]
         with (
-            patch.object(manage_schema.ldap, "initialize", return_value=server),
+            patch.object(manage_schema.ldap, "initialize", return_value=server) as self.connect,
             patch.object(sys, "argv", ["ldapsm", "-n", "demo", *words]),
         ):
             manage_schema.main()
@@ -84,20 +91,57 @@ class TestAttributeTypes(unittest.TestCase):
         self.write(self.server, "-a", "( 1.2.10  NAME 'a' )", "( 1.2.11 NAME 'b' SUP a )")
         self.assertEqual(self.server.operations, [])
 
+    def test_a_new_text_keeps_the_stored_number_and_a_second_run_changes_nothing(self):
+        text = "( 1.2.11 NAME 'b' DESC 'new' SUP a )"
+        for given in (text, f"{{0}}{text}", f"{{1}}{text}", f" {{7}} {text}"):
+            with self.subTest(given=given):
+                server = Server(olcAttributeTypes=[b"( 1.2.10 NAME 'a' )", b"( 1.2.11 NAME 'b' SUP a )"])
+                self.write(server, "-a", given)
+                self.assertEqual(server.values["olcAttributeTypes"], [b"( 1.2.10 NAME 'a' )", text.encode()])
+                server.operations.clear()
+                self.write(server, "-a", given)
+                self.assertEqual(server.operations, [])
+
+    def test_a_new_definition_goes_to_the_end_whatever_number_it_brings(self):
+        for option, name in (("-a", "olcAttributeTypes"), ("-c", "olcObjectClasses")):
+            for given in ("( 1.2.1 NAME 'c' )", "{0}( 1.2.1 NAME 'c' )", " {0} ( 1.2.1 NAME 'c' )"):
+                with self.subTest(option=option, given=given):
+                    server = Server(**{name: [b"( 1.2.10 NAME 'a' )"]})
+                    self.write(server, option, given)
+                    self.assertEqual(server.values[name], [b"( 1.2.10 NAME 'a' )", b"( 1.2.1 NAME 'c' )"])
+
+    def test_a_new_text_of_an_object_class_keeps_the_stored_number(self):
+        text = "( 1.2.20 NAME 'k' DESC 'new' )"
+        for given in (text, f"{{1}}{text}"):
+            with self.subTest(given=given):
+                server = Server(olcObjectClasses=[b"( 1.2.20 NAME 'k' )", b"( 1.2.21 NAME 'l' SUP k )"])
+                self.write(server, "-c", given)
+                self.assertEqual(server.values["olcObjectClasses"], [text.encode(), b"( 1.2.21 NAME 'l' SUP k )"])
+                server.operations.clear()
+                self.write(server, "-c", given)
+                self.assertEqual(server.operations, [])
+
+    def test_the_old_object_class_stays_when_the_server_refuses_the_new_text(self):
+        server = Refusing(olcObjectClasses=[b"( 1.2.20 NAME 'k' )"])
+        with self.assertRaises(SystemExit) as stop:
+            self.write(server, "-c", "( 1.2.20 NAME 'k' DESC 'new' )")
+        self.assertEqual(stop.exception.code, 3)
+        self.assertEqual(server.values["olcObjectClasses"], [b"( 1.2.20 NAME 'k' )"])
+
     def test_a_second_run_leaves_the_object_classes_alone(self):
         classes = ["( 1.2.20 NAME 'k' AUXILIARY )", "( 1.2.21 NAME 'l' AUXILIARY )"]
         server = Server(olcObjectClasses=[text.encode() for text in classes])
         self.write(server, "-c", *classes)
         self.assertEqual(server.operations, [])
 
-    def test_a_definition_without_a_number_ends_the_run_before_any_change(self):
+    def test_a_definition_without_a_number_ends_the_run_before_it_connects(self):
         for option in ("-a", "-c"):
             for broken in ("( NAME 'd' )", "( . NAME 'd' )", "( NAME 'd' DESC '(1.2.3)' )"):
                 with self.subTest(option=option, broken=broken):
                     with self.assertRaises(SystemExit) as stop:
                         self.write(self.server, option, "( 1.2.1 NAME 'c' )", broken)
                     self.assertEqual(stop.exception.code, 1)
-        self.assertEqual(self.server.operations, [])
+                    self.connect.assert_not_called()
 
     def test_spaces_inside_a_quoted_text_count_as_a_change(self):
         server = Server(olcAttributeTypes=[b"( 1.2.10 NAME 'a' DESC 'two  spaces' )"])

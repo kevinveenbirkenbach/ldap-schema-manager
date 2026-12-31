@@ -21,7 +21,10 @@ import sys
 
 ORDER = re.compile(rb'^\{\d+\}')
 QUOTED_OR_BLANK = re.compile(rb"('[^']*')|\s+")
-LEADING_OID = re.compile(r'\s*(?:\{\d+\})?\s*\(\s*(\d+(?:\.\d+)+)(?=[\s)])')
+LEADING_OID = re.compile(r'\s*(?:\{\d+\}\s*)?\(\s*(\d+(?:\.\d+)+)(?=[\s)])')
+
+def without_number(def_str: bytes) -> bytes:
+    return ORDER.sub(b'', def_str.strip()).lstrip()
 
 def normalize(def_str: bytes) -> bytes:
     """
@@ -29,12 +32,17 @@ def normalize(def_str: bytes) -> bytes:
     (Spaces, Newlines, Tabs) outside quoted strings to single spaces, strip
     leading/trailing whitespace, for reliable byte-wise comparisons.
     """
-    bare = ORDER.sub(b'', def_str.strip())
-    return QUOTED_OR_BLANK.sub(lambda part: part.group(1) or b' ', bare)
+    return QUOTED_OR_BLANK.sub(lambda part: part.group(1) or b' ', without_number(def_str))
 
 def extract_oid(ldif: str) -> str:
     match = LEADING_OID.match(ldif)
     return match.group(1) if match else ''
+
+def replacement(attribute: str, stored: list, definition: bytes) -> list:
+    place = ORDER.match(stored[0])
+    changes = [(ldap.MOD_DELETE, attribute, [value]) for value in stored]
+    changes.append((ldap.MOD_ADD, attribute, [(place.group() if place else b'') + without_number(definition)]))
+    return changes
 
 def main():
     parser = argparse.ArgumentParser(
@@ -180,15 +188,12 @@ def main():
             if any(normalize(v) == normalize(encoded) for v in same):
                 print(f"✅ AttributeType already up to date: {atdef}")
             elif same:
-                place = ORDER.match(same[0])
-                changes = [(ldap.MOD_DELETE, 'olcAttributeTypes', [v]) for v in same]
-                changes.append((ldap.MOD_ADD, 'olcAttributeTypes', [(place.group() if place else b'') + encoded]))
-                conn.modify_s(schema_dn, changes)
+                conn.modify_s(schema_dn, replacement('olcAttributeTypes', same, encoded))
                 print(f"🔄 Replaced AttributeType: {atdef}")
             else:
                 print(f"➕ AttributeType fehlt → ADD: {atdef}")
                 conn.modify_s(schema_dn, [
-                    (ldap.MOD_ADD, 'olcAttributeTypes', [encoded])
+                    (ldap.MOD_ADD, 'olcAttributeTypes', [without_number(encoded)])
                 ])
                 print(f"➕ Added AttributeType: {atdef}")
 
@@ -214,14 +219,12 @@ def main():
             elif any(extract_oid(oc.decode()) == extract_oid(ocdef) for oc in existing):
                 print("⚠️ ObjectClass with same OID exists, replacing...")
                 to_delete = [oc for oc in existing if extract_oid(oc.decode()) == extract_oid(ocdef)]
-                for oc in to_delete:
-                    conn.modify_s(schema_dn, [(ldap.MOD_DELETE, 'olcObjectClasses', [oc])])
-                conn.modify_s(schema_dn, [(ldap.MOD_ADD, 'olcObjectClasses', [encoded])])
+                conn.modify_s(schema_dn, replacement('olcObjectClasses', to_delete, encoded))
                 print(f"🔄 Replaced ObjectClass: {ocdef}")
 
             else:
                 conn.modify_s(schema_dn, [
-                    (ldap.MOD_ADD, 'olcObjectClasses', [encoded])
+                    (ldap.MOD_ADD, 'olcObjectClasses', [without_number(encoded)])
                 ])
                 print(f"➕ Added ObjectClass: {ocdef}")
         except ldap.LDAPError as e:
