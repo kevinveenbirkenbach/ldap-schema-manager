@@ -14,6 +14,7 @@ Usage example:
 """
 
 import ldap
+import ldap.dn
 import ldap.modlist
 import argparse
 import re
@@ -39,10 +40,27 @@ def extract_oid(ldif: str) -> str:
     return match.group(1) if match else ''
 
 def replacement(attribute: str, stored: list, definition: bytes) -> list:
+    """
+    Args:
+        stored: Values to replace, in the order of the server. They are deleted
+            from the last to the first, because each deletion renumbers those behind it.
+    """
     place = ORDER.match(stored[0])
-    changes = [(ldap.MOD_DELETE, attribute, [value]) for value in stored]
+    changes = [(ldap.MOD_DELETE, attribute, [value]) for value in reversed(stored)]
     changes.append((ldap.MOD_ADD, attribute, [(place.group() if place else b'') + without_number(definition)]))
     return changes
+
+def password_of(args: argparse.Namespace) -> str:
+    if not args.bind_pw_file:
+        return args.bind_pw
+    with open(args.bind_pw_file) as f:
+        return f.readline().rstrip('\r\n')
+
+def bind(conn, server_uri: str, bind_dn: str, password: str) -> None:
+    if not bind_dn and server_uri.startswith('ldapi:'):
+        conn.sasl_external_bind_s()
+    else:
+        conn.simple_bind_s(bind_dn, password)
 
 def main():
     parser = argparse.ArgumentParser(
@@ -56,12 +74,17 @@ def main():
     parser.add_argument(
         '-D', '--bind-dn',
         default='',
-        help='Bind DN (empty for SASL EXTERNAL)'
+        help='Bind DN (empty for SASL EXTERNAL over ldapi://)'
     )
-    parser.add_argument(
+    password = parser.add_mutually_exclusive_group()
+    password.add_argument(
         '-W', '--bind-pw',
         default='',
-        help='Bind password'
+        help='Bind password; other users of this machine may see it in the list of processes, prefer -y'
+    )
+    password.add_argument(
+        '-y', '--bind-pw-file',
+        help='File whose first line is the bind password (/dev/stdin for standard input)'
     )
     parser.add_argument(
         '-n', '--schema-name',
@@ -90,6 +113,16 @@ def main():
     )
     args = parser.parse_args()
 
+    if ldap.dn.escape_dn_chars(args.schema_name) != args.schema_name:
+        print(f"Schema name with a special character: {args.schema_name!r}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        bind_pw = password_of(args)
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"Error reading password file: {e}", file=sys.stderr)
+        sys.exit(1)
+
     # Load definitions from files if given
     if args.attrs_file:
         try:
@@ -116,13 +149,13 @@ def main():
 
     for definition in args.attribute_type + args.object_class:
         if not extract_oid(definition):
-            print(f"No numeric OID in definition: {definition}", file=sys.stderr)
+            print(f"No numeric OID in definition: {definition!r}", file=sys.stderr)
             sys.exit(1)
 
     # Connect & bind
     try:
         conn = ldap.initialize(args.server_uri)
-        conn.simple_bind_s(args.bind_dn, args.bind_pw)
+        bind(conn, args.server_uri, args.bind_dn, bind_pw)
     except ldap.LDAPError as e:
         print(f"LDAP bind failed: {e}", file=sys.stderr)
         sys.exit(1)
@@ -167,7 +200,11 @@ def main():
             'objectClass': [b'top', b'olcSchemaConfig'],
             'cn': [f"{prefix}{args.schema_name}".encode()],
         }
-        conn.add_s(new_dn, ldap.modlist.addModlist(entry_attrs))
+        try:
+            conn.add_s(new_dn, ldap.modlist.addModlist(entry_attrs))
+        except ldap.LDAPError as e:
+            print(f"Failed to create schema entry: {e}", file=sys.stderr)
+            sys.exit(1)
         print(f"✅ Created new schema snippet: {new_dn}")
 
     # Final DN for modifications

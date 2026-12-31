@@ -1,5 +1,6 @@
 import re
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -18,7 +19,10 @@ class Server:
         self.operations = []
 
     def simple_bind_s(self, dn, password):
-        pass
+        self.bound = (dn, password)
+
+    def sasl_external_bind_s(self):
+        self.bound = "external"
 
     def unbind_s(self):
         pass
@@ -65,6 +69,41 @@ class TestAttributeTypes(unittest.TestCase):
 
     def setUp(self):
         self.server = Server(olcAttributeTypes=[b"( 1.2.10 NAME 'a' )", b"( 1.2.11 NAME 'b' SUP a )"])
+
+    def run_with(self, *words):
+        with (
+            patch.object(manage_schema.ldap, "initialize", return_value=self.server) as self.connect,
+            patch.object(sys, "argv", ["ldapsm", "-a", "( 1.2.1 NAME 'c' )", *words]),
+        ):
+            manage_schema.main()
+
+    def test_no_bind_name_means_the_local_user(self):
+        self.run_with("-n", "demo")
+        self.assertEqual(self.server.bound, "external")
+
+    def test_the_password_comes_from_the_first_line_of_a_file(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as file:
+            file.write(" p w \nsecond line\n")
+            file.flush()
+            self.run_with("-n", "demo", "-D", "cn=admin", "-y", file.name)
+        self.assertEqual(self.server.bound, ("cn=admin", " p w "))
+
+    def test_a_password_file_that_cannot_be_read_stops_before_the_connection(self):
+        with self.assertRaises(SystemExit) as stop:
+            self.run_with("-n", "demo", "-D", "cn=admin", "-y", "/nonexistent/password")
+        self.assertEqual(stop.exception.code, 1)
+        self.connect.assert_not_called()
+
+    def test_a_schema_name_cannot_change_the_place_of_the_entry(self):
+        for name in ("a,cn=b", "a+cn=b", "a\\"):
+            with self.subTest(name), self.assertRaises(SystemExit):
+                self.run_with("-n", name)
+            self.connect.assert_not_called()
+
+    def test_every_stored_value_with_the_same_number_is_replaced(self):
+        self.server.values["olcAttributeTypes"].append(b"( 1.2.10 NAME 'old' )")
+        self.write(self.server, "-a", "( 1.2.10 NAME 'new' )")
+        self.assertEqual(self.server.values["olcAttributeTypes"], [b"( 1.2.10 NAME 'new' )", b"( 1.2.11 NAME 'b' SUP a )"])
 
     def test_a_name_the_server_does_not_know_gets_an_entry_of_its_own(self):
         server = Server()
