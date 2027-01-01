@@ -42,11 +42,18 @@ ldapsm --help
 ldapsm \
   -s ldapi:/// \
   -D "" \
-  -W "" \
   -n nextcloud \
   -a "( 1.3.6.1.4.1.99999.1 NAME 'nextcloudQuota' DESC 'Quota for Nextcloud' EQUALITY integerMatch ORDERING integerOrderingMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.27 SINGLE-VALUE )" \
   -c "( 1.3.6.1.4.1.99999.2 NAME 'nextcloudUser' DESC 'Auxiliary class for Nextcloud attributes' AUXILIARY MAY ( nextcloudQuota ) )"
 ```
+
+An empty `-D` over `ldapi://` authenticates as the local user (SASL EXTERNAL). With a bind DN, keep the password out of the list of processes, which other users of the machine may read:
+
+```bash
+ldapsm -s ldaps://ldap.example.org -D cn=admin,cn=config -y /root/ldap-password -n nextcloud --attrs-file nextcloud.txt
+```
+
+`-y /dev/stdin` reads it from standard input. Over `ldap://` the password travels unprotected.
 
 ## 📖 Help
 
