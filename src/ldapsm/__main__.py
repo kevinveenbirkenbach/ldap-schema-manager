@@ -14,7 +14,6 @@ Usage example:
 """
 
 import ldap
-import ldap.dn
 import ldap.modlist
 import argparse
 import re
@@ -22,6 +21,7 @@ import sys
 
 ORDER = re.compile(rb'^\{\d+\}')
 QUOTED_OR_BLANK = re.compile(rb"('[^']*')|\s+")
+SCHEMA_NAME = re.compile(r'[A-Za-z0-9._-]+')
 LEADING_OID = re.compile(r'\s*(?:\{\d+\}\s*)?\(\s*(\d+(?:\.\d+)+)(?=[\s)])')
 
 def without_number(def_str: bytes) -> bytes:
@@ -113,14 +113,17 @@ def main():
     )
     args = parser.parse_args()
 
-    if ldap.dn.escape_dn_chars(args.schema_name) != args.schema_name:
-        print(f"Schema name with a special character: {args.schema_name!r}", file=sys.stderr)
+    if not SCHEMA_NAME.fullmatch(args.schema_name):
+        print(f"Schema name with other characters than letters, digits, '.', '_' and '-': {args.schema_name!r}", file=sys.stderr)
         sys.exit(1)
 
     try:
         bind_pw = password_of(args)
     except (OSError, UnicodeDecodeError) as e:
         print(f"Error reading password file: {e}", file=sys.stderr)
+        sys.exit(1)
+    if args.bind_dn and not bind_pw:
+        print("A bind DN needs a password: without one the server may take the bind as anonymous.", file=sys.stderr)
         sys.exit(1)
 
     # Load definitions from files if given
@@ -185,7 +188,7 @@ def main():
         idx = int(m.group(1))
         name = m.group(2)  # snippet name before the comma
         indices.append(idx)
-        if name == args.schema_name:
+        if name.lower() == args.schema_name.lower():
             existing_idx = idx
 
     # Compute which index to use

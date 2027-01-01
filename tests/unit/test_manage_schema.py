@@ -114,10 +114,21 @@ class TestAttributeTypes(unittest.TestCase):
         self.connect.assert_not_called()
 
     def test_a_schema_name_cannot_change_the_place_of_the_entry(self):
-        for name in ("a,cn=b", "a+cn=b", "a\\"):
+        for name in ("a,cn=b", "a+cn=b", "a\\", "", "a\nb", "{1}a"):
             with self.subTest(name), self.assertRaises(SystemExit):
                 self.run_with("-n", name)
             self.connect.assert_not_called()
+
+    def test_a_schema_name_in_other_case_means_the_same_entry(self):
+        self.run_with("-n", "DEMO")
+        self.assertFalse(hasattr(self.server, "added"))
+
+    def test_a_bind_name_without_a_password_stops_before_the_connection(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as empty:
+            for words in ((), ("-W", ""), ("-y", empty.name)):
+                with self.subTest(words), self.assertRaises(SystemExit):
+                    self.run_with("-n", "demo", "-D", "cn=admin", *words)
+                self.connect.assert_not_called()
 
     def test_every_stored_value_with_the_same_number_is_replaced(self):
         self.server.values["olcAttributeTypes"].append(b"( 1.2.10 NAME 'old' )")
