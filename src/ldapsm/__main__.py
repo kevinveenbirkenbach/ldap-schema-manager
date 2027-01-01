@@ -53,7 +53,7 @@ def replacement(attribute: str, stored: list, definition: bytes) -> list:
 def password_of(args: argparse.Namespace) -> str:
     if not args.bind_pw_file:
         return args.bind_pw
-    with open(args.bind_pw_file) as f:
+    with open(args.bind_pw_file, encoding="utf-8") as f:
         return f.readline().rstrip('\r\n')
 
 def bind(conn, server_uri: str, bind_dn: str, password: str) -> None:
@@ -126,7 +126,7 @@ def main():
     # Load definitions from files if given
     if args.attrs_file:
         try:
-            with open(args.attrs_file) as f:
+            with open(args.attrs_file, encoding="utf-8") as f:
                 args.attribute_type.extend(
                     line.strip() for line in f if line.strip()
                 )
@@ -135,7 +135,7 @@ def main():
             sys.exit(1)
     if args.objs_file:
         try:
-            with open(args.objs_file) as f:
+            with open(args.objs_file, encoding="utf-8") as f:
                 args.object_class.extend(
                     line.strip() for line in f if line.strip()
                 )

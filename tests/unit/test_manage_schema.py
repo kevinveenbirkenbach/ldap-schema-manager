@@ -1,4 +1,6 @@
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -87,6 +89,23 @@ class TestAttributeTypes(unittest.TestCase):
             file.flush()
             self.run_with("-n", "demo", "-D", "cn=admin", "-y", file.name)
         self.assertEqual(self.server.bound, ("cn=admin", " p w "))
+
+    def test_a_password_file_is_utf_8_whatever_the_locale_says(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8") as file:
+            file.write("pässword\n")
+            file.flush()
+            run = subprocess.run(
+                [
+                    sys.executable, "-m", "ldapsm", "-s", "ldap://127.0.0.1:1", "-n", "demo",
+                    "-D", "cn=admin", "-y", file.name, "-a", "( 1.2.1 NAME 'c' )",
+                ],
+                env=dict(
+                    os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0",
+                    PYTHONPATH=os.pathsep.join(sys.path),
+                ),
+                capture_output=True, text=True,
+            )
+        self.assertIn("LDAP bind failed", run.stderr)
 
     def test_a_password_file_that_cannot_be_read_stops_before_the_connection(self):
         with self.assertRaises(SystemExit) as stop:
